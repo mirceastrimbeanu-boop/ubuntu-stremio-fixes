@@ -2,23 +2,23 @@
 
 A collection of fixes tested on **Ubuntu 24.04.5 LTS** with **Secure Boot enabled**
 (Dell Inspiron 3593, Intel Ice Lake, kernel 6.8). Each problem has diagnosis, fix,
-verification and revert instructions.
+verification and revert instructions, in Romanian and English.
 
 ## Fixes
 
 | Fix | Documentation | Script(s) |
 |---|---|---|
-| **UEFI/GRUB boot** fails with *"you need to load the kernel first"* | `FIX-boot-standby-stremio.md` (RO), `FIX-boot-standby-stremio.en.md` (EN) | `repara-boot-standby.sh` |
+| **UEFI/GRUB boot** fails with *"you need to load the kernel first"* | `FIX-boot-standby-stremio.md` (RO) · `FIX-boot-standby-stremio.en.md` (EN) | `repara-boot-standby.sh` |
 | **Standby** does not wake from keyboard/mouse | same article, section 2 | `repara-boot-standby.sh` |
 | **Stremio**: auto-play next episode + Torrentio first in the stream list | same article, section 3 | `repara-stremio-auto-next.sh` |
-| **Stremio movies**: *"stream failed to load"* | `FIX-filme-stremio.md` | `repara-filme-stremio.sh` |
-| **Stremio trailers** do not play | `FIX-trailere-stremio.md` | `repara-trailere-stremio.sh` |
+| **Stremio movies**: *"stream failed to load"* | `FIX-filme-stremio.md` (RO) · `FIX-filme-stremio.en.md` (EN) | `repara-filme-stremio.sh` |
+| **Stremio trailers** do not play | `FIX-trailere-stremio.md` (RO) · `FIX-trailere-stremio.en.md` (EN) | `repara-trailere-stremio.sh` |
 
 ## Quick start
 
 ```bash
-git clone https://github.com/<user>/ubuntu-boot-standby-stremio-fix.git
-cd ubuntu-boot-standby-stremio-fix
+git clone https://github.com/<user>/ubuntu-stremio-fixes.git
+cd ubuntu-stremio-fixes
 ```
 
 ### 1. Boot + standby (root, idempotent, with backup)
@@ -77,6 +77,12 @@ All scripts create backups before changing anything:
 See section **4. Revert** in `FIX-boot-standby-stremio.md` (RO) or
 `FIX-boot-standby-stremio.en.md` (EN). For movies/trailers, see the `Revert` section of
 each `FIX-*.md`.
+
+## Contributing
+
+Issues and pull requests are welcome. Please read
+[CONTRIBUTING.md](CONTRIBUTING.md) first — in particular the **privacy rule** (no
+personal data in issues, docs or scripts).
 
 ## License
 
