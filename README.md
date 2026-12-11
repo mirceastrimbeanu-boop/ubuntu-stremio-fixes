@@ -1,43 +1,34 @@
-# Ubuntu 24.04 — boot UEFI/GRUB, standby `s2idle` + trezire USB, Stremio auto-next
+# Ubuntu 24.04 — UEFI boot, `s2idle` standby + USB wake, Stremio fixes
 
-Reparații testate pe **Ubuntu 24.04.5 LTS** cu **Secure Boot activ** (laptop Dell
-Inspiron 3593, Intel Ice Lake, kernel 6.8). Fiecare problemă are diagnostic, fix,
-verificare și revert.
+A collection of fixes tested on **Ubuntu 24.04.5 LTS** with **Secure Boot enabled**
+(Dell Inspiron 3593, Intel Ice Lake, kernel 6.8). Each problem has diagnosis, fix,
+verification and revert instructions.
 
-## Ce rezolvă
+## Fixes
 
-| Problemă | Fix |
-|---|---|
-| Boot UEFI/GRUB eșuează cu **„you need to load the kernel first"** | stub EFI robust: caută root după UUID cu 6 reîncercări, fallback pe fișier/partiție, boot direct de urgență |
-| Laptopul **nu iese din standby** / nu se trezește din tastatură-mouse | `s2idle` + wake pe USB (root hubs + receiver Logitech); touchpad/lid fără wake |
-| **Stremio** nu trece automat la episodul următor | `profile.settings.bingeWatching = true` („Auto-play next episode") |
-| **Torrentio** nu e primul în lista de stream-uri | `content_settings.items["Streams|…"].position = 0` |
+| Fix | Documentation | Script(s) |
+|---|---|---|
+| **UEFI/GRUB boot** fails with *"you need to load the kernel first"* | `FIX-boot-standby-stremio.md` (RO), `FIX-boot-standby-stremio.en.md` (EN) | `repara-boot-standby.sh` |
+| **Standby** does not wake from keyboard/mouse | same article, section 2 | `repara-boot-standby.sh` |
+| **Stremio**: auto-play next episode + Torrentio first in the stream list | same article, section 3 | `repara-stremio-auto-next.sh` |
+| **Stremio movies**: *"stream failed to load"* | `FIX-filme-stremio.md` | `repara-filme-stremio.sh` |
+| **Stremio trailers** do not play | `FIX-trailere-stremio.md` | `repara-trailere-stremio.sh` |
 
-## Conținut
-
-| Fișier | Rol |
-|---|---|
-| `FIX-boot-standby-stremio.md` | articolul complet (cauze, fix, verificare, revert) |
-| `repara-boot-standby.sh` | aplică stub EFI + `mem_sleep_default=s2idle` + `wake-config.service` + reguli udev (root, idempotent, backup) |
-| `repara-stremio-auto-next.sh` | setează `bingeWatching` și mută Torrentio pe poziția 0 (utilizator, idempotent, backup) |
-
-## Utilizare rapidă
+## Quick start
 
 ```bash
 git clone https://github.com/<user>/ubuntu-boot-standby-stremio-fix.git
 cd ubuntu-boot-standby-stremio-fix
-
-# 1) boot + standby (se re-execută singur prin sudo)
-./repara-boot-standby.sh
-
-# 2) Stremio (ca utilizator, NU cu sudo; oprește/pornește Stremio)
-./repara-stremio-auto-next.sh
-
-# 3) reboot pentru validarea boot-ului
-sudo reboot
 ```
 
-Verificare rapidă:
+### 1. Boot + standby (root, idempotent, with backup)
+
+```bash
+./repara-boot-standby.sh          # re-executes itself through sudo
+sudo reboot                       # validate the boot
+```
+
+Verification:
 
 ```bash
 efibootmgr | grep -E 'BootCurrent|BootOrder'
@@ -45,31 +36,48 @@ systemctl status wake-config.service --no-pager
 cat /sys/power/mem_sleep          # [s2idle] deep
 ```
 
-## Personalizare
+### 2. Stremio auto-next + Torrentio first (user, no sudo)
 
-- **Touchpad**: `wake-config.sh` dezactivează wake pe `i2c-DELL0979:00`. Pe alt model,
-  înlocuiește numele (vezi `ls /sys/bus/i2c/devices/*/name`) sau elimină linia —
-  dacă nodul nu există, operația e ignorată automat.
-- **Receiver wireless**: se detectează după `046d:c534`; pentru alt receiver schimbă
-  `idVendor`/`idProduct`.
-- **UUID / partiție EFI**: nu sunt hardcodate; scriptul le ia cu
-  `findmnt -no UUID /` și `findmnt -no TARGET /boot/efi`.
+```bash
+./repara-stremio-auto-next.sh     # stops/restarts Stremio
+```
 
-## Siguranță
+### 3. Stremio movies / trailers
 
-> **Nu rula `grub-install` cu Secure Boot activ** — rescrie componente nesemnate și
-> boot-ul poate fi blocat. Se modifică doar `grub.cfg` + `/etc/default/grub`, iar
-> componentele semnate (`shimx64.efi`, `grubx64.efi`) rămân neatinse.
+```bash
+./repara-filme-stremio.sh                         # user, Flatpak overrides
+sudo ./repara-trailere-stremio.sh                 # root, patches the shell binary
+```
 
-Ambele scripturi fac backup înainte de modificări:
+See the respective `FIX-*.md` files for details.
+
+## Customization
+
+- **Touchpad**: `wake-config.sh` disables wake on `i2c-DELL0979:00`. On another model,
+  replace the name (see `ls /sys/bus/i2c/devices/*/name`) or remove the line — if the
+  node does not exist, the operation is ignored automatically.
+- **Wireless receiver**: detected by `046d:c534`; change `idVendor`/`idProduct` for a
+  different receiver.
+- **UUID / EFI partition**: not hardcoded; the script reads them with
+  `findmnt -no UUID /` and `findmnt -no TARGET /boot/efi`.
+
+## Safety
+
+> **Do not run `grub-install` with Secure Boot enabled** — it rewrites unsigned
+> components and can block boot. Only `grub.cfg` + `/etc/default/grub` are modified,
+> while the signed components (`shimx64.efi`, `grubx64.efi`) remain untouched.
+
+All scripts create backups before changing anything:
 
 - boot/standby → `/var/backups/boot-standby-<timestamp>/`
 - Stremio → `~/backup-stremio-<timestamp>/`
 
 ## Revert
 
-Vezi secțiunea **4. Revert** din `FIX-boot-standby-stremio.md`.
+See section **4. Revert** in `FIX-boot-standby-stremio.md` (RO) or
+`FIX-boot-standby-stremio.en.md` (EN). For movies/trailers, see the `Revert` section of
+each `FIX-*.md`.
 
-## Licență
+## License
 
-MIT — vezi [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).
