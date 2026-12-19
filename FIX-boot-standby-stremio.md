@@ -5,9 +5,12 @@ kernel `6.8.0-155-generic`, **Secure Boot activ** (lockdown),
 Stremio **1.3.1** (Flatpak `com.stremio.Stremio`, runtime GNOME).
 
 > **TL;DR (RO)** — Trei probleme independente, rezolvate fără upgrade de sistem:
-> 1. **Boot UEFI/GRUB** cădea cu *„you need to load the kernel first"* pentru că stub-ul
->    EFI nu găsea root-ul la cold boot. Fix: stub robust care caută root după UUID cu
->    6 reîncercări, apoi 2 fallback-uri și boot direct de urgență; instalat identic în
+> 1. **Boot UEFI/GRUB** nu porni direct: apărea meniul cu Ubuntu + Memory test și
+>    eroare la fiecare opțiune. Cauze: intrarea din meniu scrie `recordfail` în `grubenv`
+>    (singura scriere pe disc din boot; dacă eșuează, GRUB se oprește cu „esec la scrierea
+>    sectorului…"), iar meniul apare 15 s după orice boot eșuat. Fix: stub care așteaptă
+>    root-ul (15 × 1 s), apoi bootează **direct kernelul** (fără meniu, fără scrieri pe
+>    disc) cu 10 reîncercări + fallback pe kernelul anterior; instalat identic în
 >    `EFI/ubuntu/grub.cfg` și `EFI/BOOT/grub.cfg`. Fără `grub-install` (Secure Boot).
 > 2. **Standby** nu funcționa: S3 e anulat de firmware (bug Dell/Ice Lake). Fix:
 >    `s2idle` + trezire pe USB (root hubs + receiver Logitech), touchpad și lid
@@ -25,26 +28,52 @@ Stremio **1.3.1** (Flatpak `com.stremio.Stremio`, runtime GNOME).
 
 ### 1.1 Simptome
 
-- La pornire apărea shell-ul GRUB sau eroarea
-  `error: you need to load the kernel first`.
-- Uneori pornea, alteori nu — clasic pentru un `search --fs-uuid` care rulează înainte
-  ca NVMe-ul să fie vizibil la cold boot.
+- La restart nu boota direct: apărea meniul GRUB cu **Ubuntu** și **Memory test
+  (memtest86+x64.efi)**, iar la fiecare opțiune apărea o eroare: fie
+  `error: you need to load the kernel first`, fie
+  `eroare: esec la scrierea sectorului … in „hd0”. Apăsați orice tastă pentru a continua...`.
+- Uneori pornea, alteori nu — tipic pentru un `search --fs-uuid` care rulează înainte
+  ca NVMe-ul să fie vizibil la pornire.
 
 ### 1.2 Cauză
 
-Stub-ul EFI (`EFI/ubuntu/grub.cfg`) încerca să seteze root-ul o singură dată. Dacă discul
-nu răspundea în acel moment, `root` rămânea nedefinit și `configfile`/`linux` eșuau.
-În plus, cu **Secure Boot activ** nu se rulează `grub-install` nesemnat — se modifică doar
-`grub.cfg`, componentele semnate (`shimx64.efi`, `grubx64.efi`) rămânând neatinse.
+- Stub-ul EFI (`EFI/ubuntu/grub.cfg`) încărca meniul generat `/boot/grub/grub.cfg`.
+  Fiecare `menuentry` apelează `recordfail`, care **scrie** `recordfail=1` în
+  `/boot/grub/grubenv` — singura scriere pe disc din timpul boot-ului. Dacă scrierea
+  eșuează, GRUB afișează `esec la scrierea sectorului … in „hd0”` și se oprește
+  („Apăsați orice tastă pentru a continua…”).
+- După un boot eșuat, `recordfail=1` rămâne setat, deci Ubuntu afișează meniul
+  **15 s** (`GRUB_RECORDFAIL_TIMEOUT=15`) în loc să booteze direct.
+- Intrarea **Memory test** încarcă `/boot/memtest86+x64.efi`, care e **nesemnat** — sub
+  Secure Boot GRUB refuză să-l încarce (eroare normală, nu e o defecțiune).
+- Lanțul semnat e în regulă: `shimx64.efi` și `grubx64.efi` de pe ESP sunt identice cu
+  cele din pachetele semnate (`shim-signed`, `grub-efi-amd64-signed`), kernelul e semnat
+  Canonical. Cu **Secure Boot activ** nu se rulează `grub-install` nesemnat — se modifică
+  doar `grub.cfg`, componentele semnate rămân neatinse.
 
 ### 1.3 Fix
 
-Stub robust, identic în ambele căi EFI:
+Stub care bootează **direct** kernelul (fără meniu, fără scrieri pe disc), identic în
+ambele căi EFI:
 
-- caută root după UUID cu **6 reîncercări** (NVMe lent la cold boot);
+- caută root după UUID, cu **15 reîncercări × `sleep 1`** (NVMe-ul poate fi lent la
+  pornire; erorile afișate de `search` în timpul așteptării sunt inofensive);
 - fallback 1: caută fișierul `/boot/grub/grub.cfg` pe orice filesystem;
 - fallback 2: partiția cunoscută `(hd0,gpt2)`;
-- ultima soluție: boot direct cu `/boot/vmlinuz` + `/boot/initrd.img`.
+- boot direct cu `/boot/vmlinuz` + `/boot/initrd.img` (symlink-uri către ultimul kernel),
+  cu **10 reîncercări** și `sleep` (încorporat în GRUB EFI) — nu atinge `grubenv`/`recordfail`;
+- dacă kernelul curent eșuează, încearcă **kernelul anterior** (`/boot/vmlinuz.old` +
+  `/boot/initrd.img.old`, 3 reîncercări);
+- doar dacă totul eșuează, încarcă meniul clasic generat (`configfile`).
+
+**Permanență:** stub-ul stă pe ESP și nu e atins de reboot-uri, actualizări de kernel
+(symlink-urile `/boot/vmlinuz` / `/boot/initrd.img` sunt actualizate de `update-grub`)
+sau de `update-grub`. Singura situație care îl poate suprascrie este `grub-install`
+(rulat de postinst-ul `grub-efi-amd64-signed` la upgrade-uri) — atunci GRUB ar reveni la
+meniul clasic. De aceea scriptul instalează și o **pază automată**:
+`/etc/boot-direct/grub.cfg` (copia root-only a stub-ului), `boot-direct-guard.service`
+(rulează la boot) și `boot-direct-guard.path` (urmărește ambele `grub.cfg` de pe ESP și
+reface stub-ul imediat ce e modificat).
 
 ```bash
 # aplică tot (stub + mem_sleep + wake), cu backup:
@@ -55,30 +84,59 @@ Stub-ul scris de script (UUID-ul se detectează automat cu `findmnt -no UUID /`)
 
 ```grub
 set root_ok=
-for i in 1 2 3 4 5 6; do
-  if search --no-floppy --fs-uuid --set=root <ROOT_UUID> ; then
-    set root_ok=1 ; break
+set root=
+
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  if search --no-floppy --fs-uuid --set=root <ROOT_UUID>; then
+    if [ -f ($root)/boot/vmlinuz ]; then
+      set root_ok=1
+      break
+    fi
   fi
   sleep 1
 done
+
 if [ -z "$root_ok" ]; then
-  search --no-floppy --file --set=root /boot/grub/grub.cfg && set root_ok=1
+  if search --no-floppy --file --set=root /boot/grub/grub.cfg; then
+    if [ -f ($root)/boot/vmlinuz ]; then
+      set root_ok=1
+    fi
+  fi
 fi
 if [ -z "$root_ok" ]; then
-  set root=(hd0,gpt2)
-  [ -f ($root)/boot/grub/grub.cfg ] && set root_ok=1
+  if [ -f (hd0,gpt2)/boot/vmlinuz ]; then
+    set root=(hd0,gpt2)
+    set root_ok=1
+  fi
 fi
-if [ -n "$root_ok" ] && [ -f ($root)/boot/grub/grub.cfg ]; then
+
+if [ -n "$root_ok" ]; then
   set prefix=($root)/boot/grub
-  configfile ($root)/boot/grub/grub.cfg
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if linux ($root)/boot/vmlinuz root=UUID=<ROOT_UUID> ro quiet splash \
+             pci=noaer pcie_aspm=off mem_sleep_default=s2idle; then
+      if initrd ($root)/boot/initrd.img; then
+        boot
+      fi
+    fi
+    sleep 1
+  done
+  if [ -f ($root)/boot/vmlinuz.old ]; then
+    for i in 1 2 3; do
+      if linux ($root)/boot/vmlinuz.old root=UUID=<ROOT_UUID> ro quiet splash \
+               pci=noaer pcie_aspm=off mem_sleep_default=s2idle; then
+        if initrd ($root)/boot/initrd.img.old; then
+          boot
+        fi
+      fi
+      sleep 1
+    done
+  fi
+  if [ -f ($root)/boot/grub/grub.cfg ]; then
+    configfile ($root)/boot/grub/grub.cfg
+  fi
 fi
-if [ -f ($root)/boot/vmlinuz ]; then
-  set prefix=($root)/boot/grub
-  linux ($root)/boot/vmlinuz root=UUID=<ROOT_UUID> ro quiet splash \
-        pci=noaer pcie_aspm=off mem_sleep_default=s2idle
-  initrd ($root)/boot/initrd.img
-  boot
-fi
+echo "EROARE: nu am putut incarca sistemul root ($root). Reporniti sau verificati discul."
 ```
 
 Valorile specifice mașinii (UUID root, partiția EFI) **nu se pun în documentație**.
@@ -106,6 +164,10 @@ sudo grub-script-check /boot/efi/EFI/BOOT/grub.cfg
 efibootmgr | grep -E 'BootCurrent|BootOrder'
 systemctl --failed --no-legend        # gol
 ```
+
+Test de boot fără riscuri: QEMU cu OVMF + Secure Boot, discul real atașat printr-un
+overlay copy-on-write (scrierile merg în overlay, discul rămâne neatins) → kernelul
+pornește direct, fără meniu.
 
 ---
 
@@ -223,9 +285,21 @@ rm -f ~/.config/autostart/ai.opencode.desktop.desktop
 ## 4. Revert
 
 ```bash
-# Boot + standby (backup-urile sunt în /var/backups/boot-standby-*/)
-sudo cp -a /var/backups/boot-standby-*/efi_ubuntu.grub.cfg /boot/efi/EFI/ubuntu/grub.cfg
-sudo cp -a /var/backups/boot-standby-*/efi_BOOT.grub.cfg   /boot/efi/EFI/BOOT/grub.cfg
+# Boot + standby (backup-uri: /var/backups/boot-standby-<timestamp>/ la rularea
+# scriptului, sau /var/backups/boot-direct-<timestamp>/ la aplicarea manuală;
+# guard-ul din /var/backups/boot-guard-<timestamp>/)
+# IMPORTANT: oprește pază înainte de a restaura grub.cfg vechi pe ESP!
+sudo systemctl disable --now boot-direct-guard.path boot-direct-guard.service
+sudo rm -f /usr/local/sbin/boot-direct-guard.sh \
+           /etc/systemd/system/boot-direct-guard.service \
+           /etc/systemd/system/boot-direct-guard.path \
+           /etc/boot-direct/grub.cfg
+sudo rmdir /etc/boot-direct 2>/dev/null || true
+sudo systemctl daemon-reload
+# nume fișiere: EFI_ubuntu.grub.cfg / EFI_BOOT.grub.cfg (script)
+#               EFI_ubuntu_grub.cfg / EFI_BOOT_grub.cfg (manual)
+sudo cp -a /var/backups/boot-standby-*/EFI_ubuntu.grub.cfg /boot/efi/EFI/ubuntu/grub.cfg
+sudo cp -a /var/backups/boot-standby-*/EFI_BOOT.grub.cfg   /boot/efi/EFI/BOOT/grub.cfg
 sudo cp -a /var/backups/boot-standby-*/grub.default        /etc/default/grub
 sudo update-grub
 sudo systemctl disable --now wake-config.service

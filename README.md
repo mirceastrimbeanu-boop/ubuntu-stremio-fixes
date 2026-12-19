@@ -28,6 +28,10 @@ cd ubuntu-stremio-fixes
 sudo reboot                       # validate the boot
 ```
 
+The script also installs a guard (`boot-direct-guard.service` + `.path`) that restores
+the direct-boot stub if `grub-install` (e.g. a `grub-efi-amd64-signed` upgrade)
+overwrites it; the reference copy is `/etc/boot-direct/grub.cfg`.
+
 Verification:
 
 ```bash
@@ -70,6 +74,7 @@ See the respective `FIX-*.md` files for details.
 All scripts create backups before changing anything:
 
 - boot/standby → `/var/backups/boot-standby-<timestamp>/`
+- boot guard → `/var/backups/boot-guard-<timestamp>/`
 - Stremio → `~/backup-stremio-<timestamp>/`
 
 ## Revert

@@ -2,8 +2,12 @@
 # Dell Inspiron 3593 / Ubuntu 24.04 — repară boot-ul UEFI/GRUB și standby-ul cu trezire USB.
 #
 # Face, idempotent și cu backup:
-#   1. stub EFI robust (caută root după UUID cu reîncercări + fallback + boot direct)
-#      în EFI/ubuntu/grub.cfg ȘI EFI/BOOT/grub.cfg;
+#   1. stub EFI cu boot direct (fără meniu și fără scrieri pe disc): așteaptă
+#      root-ul după UUID (15 reîncercări × 1 s) + 2 fallback-uri, apoi bootează
+#      kernelul direct cu reîncercări (kernel curent + kernel anterior, iar ca
+#      ultimă soluție meniul generat) în EFI/ubuntu/grub.cfg ȘI EFI/BOOT/grub.cfg;
+#      + pază boot-direct-guard (service + path): dacă grub-install (ex. upgrade
+#      grub-efi-amd64-signed) rescrie grub.cfg pe ESP, reface stub-ul automat;
 #   2. mem_sleep_default=s2idle în /etc/default/grub + update-grub;
 #   3. wake-config.sh + wake-config.service (s2idle, USB root hubs, receiver Logitech);
 #   4. reguli udev: wake pe USB Logitech, fără wake pe touchpad ELAN.
@@ -36,52 +40,75 @@ log "backup    = $BACKUP"
 # 1) Stub EFI robust
 # ---------------------------------------------------------------------------
 STUB=$(cat <<EOF
-# Stub EFI Ubuntu - robust (retry + fallback + boot direct de urgenta)
-# Scop: sa nu cada niciodata in shell-ul GRUB daca root-ul nu e vizibil imediat.
+# Stub EFI Ubuntu - boot direct robust (fara meniu, fara scrieri pe disc)
+# 1) asteapta root-ul cu reincercari (NVMe poate fi lent la pornire)
+# 2) boot direct kernel+initrd cu reincercari
+# 3) doar daca nimic nu merge, incarca meniul clasic generat (grub.cfg)
 
 set root_ok=
+set root=
 
-# 1) cauta root dupa UUID, cu reincercari (NVMe poate fi lent la cold boot)
-for i in 1 2 3 4 5 6; do
-  if search --no-floppy --fs-uuid --set=root $ROOT_UUID ; then
-    set root_ok=1
-    break
+# 1) cauta root dupa UUID, cu reincercari (sleep este incorporat in GRUB EFI)
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  if search --no-floppy --fs-uuid --set=root $ROOT_UUID; then
+    if [ -f (\$root)/boot/vmlinuz ]; then
+      set root_ok=1
+      break
+    fi
   fi
   sleep 1
 done
 
 # 2) fallback: cauta fisierul grub.cfg pe orice filesystem
 if [ -z "\$root_ok" ]; then
-  if search --no-floppy --file --set=root /boot/grub/grub.cfg ; then
-    set root_ok=1
+  if search --no-floppy --file --set=root /boot/grub/grub.cfg; then
+    if [ -f (\$root)/boot/vmlinuz ]; then
+      set root_ok=1
+    fi
   fi
 fi
 
 # 3) fallback: partitia cunoscuta (root ext4)
 if [ -z "\$root_ok" ]; then
-  set root=(hd0,gpt2)
-  if [ -f (\$root)/boot/grub/grub.cfg ]; then
+  if [ -f (hd0,gpt2)/boot/vmlinuz ]; then
+    set root=(hd0,gpt2)
     set root_ok=1
   fi
 fi
 
-# incarca configuratia completa daca am gasit root-ul
 if [ -n "\$root_ok" ]; then
+  set prefix=(\$root)/boot/grub
+
+  # boot direct, cu reincercari; /boot/vmlinuz si /boot/initrd.img sunt symlink-uri
+  # catre ultimul kernel, deci merge si dupa update-uri de kernel
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if linux (\$root)/boot/vmlinuz root=UUID=$ROOT_UUID ro quiet splash pci=noaer pcie_aspm=off mem_sleep_default=s2idle; then
+      if initrd (\$root)/boot/initrd.img; then
+        boot
+      fi
+    fi
+    sleep 1
+  done
+
+  # kernelul anterior, daca exista
+  if [ -f (\$root)/boot/vmlinuz.old ]; then
+    for i in 1 2 3; do
+      if linux (\$root)/boot/vmlinuz.old root=UUID=$ROOT_UUID ro quiet splash pci=noaer pcie_aspm=off mem_sleep_default=s2idle; then
+        if initrd (\$root)/boot/initrd.img.old; then
+          boot
+        fi
+      fi
+      sleep 1
+    done
+  fi
+
+  # ultima solutie: meniul clasic generat (kernel anterior, memtest)
   if [ -f (\$root)/boot/grub/grub.cfg ]; then
-    set prefix=(\$root)/boot/grub
     configfile (\$root)/boot/grub/grub.cfg
   fi
 fi
 
-# 4) ultima solutie: boot direct cu kernelul implicit (/boot/vmlinuz este symlink)
-if [ -f (\$root)/boot/vmlinuz ]; then
-  set prefix=(\$root)/boot/grub
-  linux (\$root)/boot/vmlinuz root=UUID=$ROOT_UUID ro quiet splash pci=noaer pcie_aspm=off mem_sleep_default=s2idle
-  initrd (\$root)/boot/initrd.img
-  boot
-fi
-
-echo "EROARE: nu am gasit sistemul root (\$root). Reporniti sau verificati discul."
+echo "EROARE: nu am putut incarca sistemul root (\$root). Reporniti sau verificati discul."
 EOF
 )
 
@@ -96,6 +123,77 @@ for dir in "EFI/ubuntu" "EFI/BOOT"; do
   sync
   grub-script-check "$dst" && log "scris + validat: $dst"
 done
+
+# Pază: grub-install (ex. upgrade grub-efi-amd64-signed) rescrie EFI/ubuntu/grub.cfg
+# cu stub-ul standard care duce în meniu; serviciul/path unit refac copia noastră.
+for f in /etc/boot-direct/grub.cfg /usr/local/sbin/boot-direct-guard.sh \
+         /etc/systemd/system/boot-direct-guard.service \
+         /etc/systemd/system/boot-direct-guard.path; do
+  [ -f "$f" ] && cp -a "$f" "$BACKUP/$(basename "$f")" 2>/dev/null || true
+done
+install -d -m 700 /etc/boot-direct
+printf '%s\n' "$STUB" > /etc/boot-direct/grub.cfg
+chmod 600 /etc/boot-direct/grub.cfg
+
+cat > /usr/local/sbin/boot-direct-guard.sh <<'EOS'
+#!/bin/bash
+# Re-apply the direct-boot GRUB stub if grub-install or a package update
+# overwrote one of the copies on the EFI System Partition.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+SRC=/etc/boot-direct/grub.cfg
+log() { logger -t boot-direct-guard "$*" 2>/dev/null || true; }
+
+[ -r "$SRC" ] || { log "missing template $SRC"; exit 0; }
+grub-script-check "$SRC" >/dev/null 2>&1 || { log "invalid template $SRC"; exit 1; }
+
+for esp in /boot/efi /efi; do
+  [ -d "$esp" ] || continue
+  for f in "$esp/EFI/ubuntu/grub.cfg" "$esp/EFI/BOOT/grub.cfg"; do
+    d=$(dirname "$f")
+    [ -d "$d" ] || continue
+    if ! cmp -s "$SRC" "$f"; then
+      cat "$SRC" > "$f"
+      sync
+      log "restored $f"
+    fi
+  done
+done
+EOS
+chmod 755 /usr/local/sbin/boot-direct-guard.sh
+
+cat > /etc/systemd/system/boot-direct-guard.service <<'EOS'
+[Unit]
+Description=Restore direct-boot GRUB stub on the EFI System Partition
+After=local-fs.target
+ConditionPathExists=/etc/boot-direct/grub.cfg
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/boot-direct-guard.sh
+
+[Install]
+WantedBy=multi-user.target
+EOS
+
+cat > /etc/systemd/system/boot-direct-guard.path <<'EOS'
+[Unit]
+Description=Watch direct-boot GRUB stub on the ESP for overwrites
+
+[Path]
+PathChanged=/boot/efi/EFI/ubuntu/grub.cfg
+PathChanged=/boot/efi/EFI/BOOT/grub.cfg
+Unit=boot-direct-guard.service
+
+[Install]
+WantedBy=multi-user.target
+EOS
+
+systemctl daemon-reload
+systemctl enable --now boot-direct-guard.path >/dev/null
+systemctl enable --now boot-direct-guard.service >/dev/null
+log "pază boot-direct-guard activă (template: /etc/boot-direct/grub.cfg)"
 
 # ---------------------------------------------------------------------------
 # 2) mem_sleep_default=s2idle
